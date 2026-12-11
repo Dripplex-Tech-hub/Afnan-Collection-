@@ -64,10 +64,12 @@ export function ProductOptions({
   const v = variants.find((x) => x.id === variantId);
   const sizes = [...new Set(variants.map((x) => x.size).filter(Boolean))] as string[];
   const colors = [...new Set(variants.map((x) => x.color).filter(Boolean))] as string[];
+  const available = variants.filter((variant) => variant.stock !== 0);
   const pick = (size: string | undefined, color: string | undefined) => {
     const match =
-      variants.find((x) => (size ? x.size === size : true) && (color ? x.color === color : true)) ??
-      variants.find((x) => (size ? x.size === size : x.color === color));
+      available.find(
+        (x) => (size ? x.size === size : true) && (color ? x.color === color : true),
+      ) ?? available.find((x) => (size ? x.size === size : x.color === color));
     if (match) onVariant(match.id);
     onChoice({});
   };
@@ -92,6 +94,7 @@ export function ProductOptions({
           options={sizes}
           selected={v?.size}
           onSelect={(s) => pick(s, colors.length > 1 ? v?.color : undefined)}
+          disabled={(s) => !available.some((x) => x.size === s)}
           soldOut={(s) => {
             const matching = variants.filter((x) => x.size === s);
             return matching.length > 0 && matching.every((x) => x.stock === 0);
@@ -105,7 +108,7 @@ export function ProductOptions({
           selected={v?.color}
           onSelect={(c) => pick(sizes.length > 1 ? v?.size : undefined, c)}
           disabled={(c) =>
-            sizes.length > 1 && !variants.some((x) => x.color === c && x.size === v?.size)
+            !available.some((x) => x.color === c && (sizes.length <= 1 || x.size === v?.size))
           }
           soldOut={(c) => {
             // A combination that does not exist is disabled, not "sold out".
@@ -126,6 +129,7 @@ export function ProductOptions({
             if (match) onVariant(match.id);
             onChoice({});
           }}
+          disabled={(label) => optionLabels.find((o) => o.label === label)?.stock === 0}
           soldOut={(label) => optionLabels.find((o) => o.label === label)?.stock === 0}
         />
       )}

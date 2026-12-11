@@ -91,6 +91,16 @@ try {
   const admin = await staff.signIn(db, "admin@example.com");
   await enrollStaff(staff, db, admin.userId);
   check((await staff.request("/admin/products")).status === 200, "Verified staff authorized");
+  const bulkOptions = {
+    productId, colors: [" Black ", "black", "Cream"], sizes: ["Newborn", "1 Year"],
+    excluded: [["Cream", "1 Year"]], priceKobo: 250000,
+  };
+  check((await guest.request("/admin/variants/bulk", "POST", bulkOptions)).status === 401, "Anonymous bulk variants rejected");
+  const bulk = await staff.request("/admin/variants/bulk", "POST", bulkOptions);
+  check(bulk.status === 200 && bulk.body.added === 3, "Bulk variants trim, deduplicate and honour exclusions");
+  const retry = await staff.request("/admin/variants/bulk", "POST", bulkOptions);
+  check(retry.status === 200 && retry.body.added === 0, "Repeating bulk variant creation preserves rows");
+  check(await db.prepare("SELECT count(*) AS n FROM variants WHERE product_id=? AND stock=0").bind(productId).first("n") === 3, "New combinations start with zero stock");
   const adjustment = await staff.request("/admin/inventory", "POST", {
     variantId,
     delta: -100,
