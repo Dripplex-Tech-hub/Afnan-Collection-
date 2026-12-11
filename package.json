@@ -55,6 +55,8 @@
     "test:customer-accounts": "node tests/customer-accounts.mjs"
   },
   "overrides": {
+    "ws@^8.0.0": "8.23.0",
+    "cross-spawn@^7.0.0": "7.1.1",
     "rolldown": "1.2.1",
     "launch-editor": "2.14.2",
     "shell-quote": "1.11.0",
@@ -65,7 +67,7 @@
     "zod@^4.0.0": "4.6.7",
     "brace-expansion@^1.0.0": "1.1.21",
     "brace-expansion@^4.0.0": "5.0.12",
-    "minimatch@^10.0.0": "11.0.1"
+    "minimatch@^10.0.0": "11.0.12"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.2.2",
