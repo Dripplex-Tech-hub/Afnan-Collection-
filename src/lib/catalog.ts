@@ -21,6 +21,7 @@ export type CategorySlug =
 export interface ProductVariant {
   id: string;
   sku: string;
+  photoUrl?: string;
   size?: string;
   color?: string;
   priceKobo: number;

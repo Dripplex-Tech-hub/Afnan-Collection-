@@ -30,6 +30,7 @@ export const variantInput = z.object({
   id: z.string().uuid().optional(),
   productId: z.string().uuid(),
   sku: text,
+  photoUrl: safeImage.nullable().optional(),
   size: z.string().max(80).default(""),
   color: z.string().max(80).default(""),
   priceKobo: money.min(1),

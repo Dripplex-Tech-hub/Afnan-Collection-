@@ -51,7 +51,7 @@ export const Route = createFileRoute("/product/$slug")({
 function ProductPage() {
   const p = Route.useLoaderData();
   const { add, ready, error: cartError } = useCart();
-  const [img, setImg] = useState(0);
+  const [selectedImage, setImg] = useState<number>();
   // Open on the first option that can be bought, not simply the first one entered.
   const [vid, setVid] = useState(
     (p.variants.find((x) => x.stock == null || x.stock > 0) ?? p.variants[0])?.id,
@@ -60,6 +60,8 @@ function ProductPage() {
   const [note, setNote] = useState("");
   const [added, setAdded] = useState<string | null>(null);
   const v = p.variants.find((x) => x.id === vid);
+  const variantImage = p.images.findIndex((image) => image.url === v?.photoUrl);
+  const img = selectedImage ?? Math.max(variantImage, 0);
   const out = v?.stock == null || v.stock <= 0;
   const needsSize = choicesOf(v?.size).length > 0 && !choice.size;
   const needsColor = choicesOf(v?.color).length > 0 && !choice.color;
@@ -115,6 +117,7 @@ function ProductPage() {
           variantId={vid}
           onVariant={(id) => {
             setVid(id);
+            setImg(undefined);
             setAdded(null);
           }}
           choice={choice}
@@ -168,7 +171,9 @@ function ProductPage() {
               variantLabel: [v.size, v.color].filter(Boolean).join(" · "),
               priceKobo: v.priceKobo,
               qty: 1,
-              imageUrl: p.images[0]?.thumb ?? p.images[0]?.url,
+              imageUrl:
+                (p.images[variantImage] ?? p.images[0])?.thumb ??
+                (p.images[variantImage] ?? p.images[0])?.url,
               ...(lineText ? { note: lineText } : {}),
             });
             setAdded(lineText ? `${p.name} (${lineText})` : p.name);
