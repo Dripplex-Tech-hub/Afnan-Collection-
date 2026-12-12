@@ -121,17 +121,72 @@ try {
   const box = await feedback.boundingBox();
   const button = await page.getByRole("button", { name: "Save option" }).boundingBox();
   ok(Math.abs(box.y - button.y) < 200, "Error sits beside the Save option button, not at the top");
+  // A different SKU still collides when both options are blank, as in the seeded variant.
+  const submitOption = () =>
+    Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.url().endsWith("/api/admin/variants") && response.request().method() === "POST",
+      ),
+      page.getByRole("button", { name: "Save option" }).click(),
+    ]).then(([response]) => response);
   await page.getByLabel("Unique SKU").fill("FX-ED-2");
   await page.getByLabel("Regular price (₦)").fill("1500");
   await page.getByLabel("Opening stock quantity").fill("4");
-  await page.getByRole("button", { name: "Save option" }).click();
-  await page.locator("[data-variant-feedback]", { hasText: "Option added." }).waitFor();
+  eq((await submitOption()).status(), 409, "Duplicate combination rejected even with a unique SKU");
+  const combinationFeedback = feedback.filter({
+    hasText: "That colour and size combination already exists.",
+  });
+  await combinationFeedback.waitFor();
+  eq(await combinationFeedback.getAttribute("role"), "alert", "Duplicate combination is announced");
   eq(
-    await db.prepare("SELECT stock FROM variants WHERE sku='FX-ED-2'").first("stock"),
-    4,
-    "Option stored with opening stock",
+    (await db.prepare("SELECT sku,stock FROM variants WHERE product_id=?").bind(PID).all()).results,
+    [{ sku: "FX-ED-1", stock: 5 }],
+    "Duplicate rejection preserves the original variant and its stock",
   );
-  ok(true, "Option success confirmed");
+
+  // Change the combination and retry without re-entering the opening stock.
+  await page.getByLabel("Size", { exact: true }).fill("1 Year");
+  await page.getByLabel("Colour", { exact: true }).fill("Cream");
+  eq((await submitOption()).status(), 200, "Distinct combination accepted");
+  const added = feedback.filter({ hasText: "Option added." });
+  await added.waitFor();
+  eq(await added.getAttribute("role"), "status", "Option success is announced");
+  eq(
+    (
+      await db
+        .prepare("SELECT sku,size,color,stock FROM variants WHERE product_id=? ORDER BY sku")
+        .bind(PID)
+        .all()
+    ).results,
+    [
+      { sku: "FX-ED-1", size: "", color: "", stock: 5 },
+      { sku: "FX-ED-2", size: "1 Year", color: "Cream", stock: 4 },
+    ],
+    "Distinct option stores its opening stock alongside the unchanged existing option",
+  );
+
+  await page.getByLabel("Unique SKU").fill("FX-ED-3");
+  await page.getByLabel("Size", { exact: true }).fill(" 1 YEAR ");
+  await page.getByLabel("Colour", { exact: true }).fill(" cream ");
+  await page.getByLabel("Regular price (₦)").fill("1750");
+  await page.getByLabel("Opening stock quantity").fill("7");
+  eq((await submitOption()).status(), 409, "Case and whitespace cannot bypass duplicate rejection");
+  await combinationFeedback.waitFor();
+  eq(await combinationFeedback.getAttribute("role"), "alert", "Normalized duplicate is announced");
+  eq(
+    (
+      await db
+        .prepare("SELECT sku,stock FROM variants WHERE product_id=? ORDER BY sku")
+        .bind(PID)
+        .all()
+    ).results,
+    [
+      { sku: "FX-ED-1", stock: 5 },
+      { sku: "FX-ED-2", stock: 4 },
+    ],
+    "Normalized duplicate adds no variant or stock",
+  );
 
   // Double tap on a new product creates exactly one product.
   await page.getByRole("button", { name: "Back to products" }).click();
