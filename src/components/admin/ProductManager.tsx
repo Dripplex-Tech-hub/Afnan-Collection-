@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { uniqueVariantOptions, variantCombinationKey } from "@/lib/variant-options";
 import { apiCall } from "@/lib/store";
 import type { Product, ProductVariant, AgeGroup, CategorySlug } from "@/lib/catalog";
 import { AGE_GROUPS, formatNaira } from "@/lib/catalog";
@@ -19,15 +20,13 @@ function BulkVariants({ productId, onSaved }: { productId: string; onSaved: () =
   const [colors, setColors] = useState("");
   const [sizes, setSizes] = useState("");
   const [excluded, setExcluded] = useState<string[]>([]);
-  const options = (input: string) => [
-    ...new Map(
+  const options = (input: string) =>
+    uniqueVariantOptions(
       input
         .split(",")
         .map((value) => value.trim())
-        .filter(Boolean)
-        .map((value) => [value.toLowerCase(), value]),
-    ).values(),
-  ];
+        .filter(Boolean),
+    );
   const colorOptions = options(colors);
   const sizeOptions = options(sizes);
   const combinations =
@@ -102,7 +101,7 @@ function BulkVariants({ productId, onSaved }: { productId: string; onSaved: () =
           <legend>Combinations to add</legend>
           {(colorOptions.length ? colorOptions : [""]).flatMap((color) =>
             (sizeOptions.length ? sizeOptions : [""]).map((size) => {
-              const key = JSON.stringify([color, size]);
+              const key = variantCombinationKey(color, size);
               return (
                 <label key={key} className="flex items-center gap-2">
                   <input

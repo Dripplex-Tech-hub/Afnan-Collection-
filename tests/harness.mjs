@@ -16,6 +16,7 @@ export const MIGRATIONS = [
   "0008_order_tracking_notifications.sql",
   "0009_customer_accounts.sql",
   "0010_variant_photos.sql",
+  "0011_variant_combination_keys.sql",
 ];
 export async function applyMigrations(db, files) {
   let sql = "";

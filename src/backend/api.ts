@@ -1,3 +1,4 @@
+import { uniqueVariantOptions, variantCombinationKey } from "../lib/variant-options";
 import { business } from "../lib/business";
 import { customerAccounts, CustomerAccountError } from "./customer-accounts";
 import { afnanDelivery, FULFILMENT_ZONE_IDS } from "../lib/delivery-policy";
@@ -1319,18 +1320,15 @@ async function routes(request: Request, env: CommerceEnv): Promise<Response> {
           colors: options,
           sizes: options,
           excluded: z
-            .array(z.tuple([z.string().max(80), z.string().max(80)]))
+            .array(z.tuple([z.string().trim().max(80), z.string().trim().max(80)]))
             .max(30)
             .default([]),
           priceKobo: variantInput.shape.priceKobo,
         })
         .parse(await body(request));
       if (!v.colors.length && !v.sizes.length) fail(400, "Enter at least one size or colour");
-      const unique = (values: string[]) => [
-        ...new Map(values.map((value) => [value.toLowerCase(), value])).values(),
-      ];
-      const colors = v.colors.length ? unique(v.colors) : [""];
-      const sizes = v.sizes.length ? unique(v.sizes) : [""];
+      const colors = v.colors.length ? uniqueVariantOptions(v.colors) : [""];
+      const sizes = v.sizes.length ? uniqueVariantOptions(v.sizes) : [""];
       if (colors.length * sizes.length > 30) fail(400, "Add up to 30 combinations at a time");
       if (
         !(await env.DB.prepare("SELECT 1 FROM products WHERE id=? AND deleted_at IS NULL")
@@ -1338,33 +1336,31 @@ async function routes(request: Request, env: CommerceEnv): Promise<Response> {
           .first())
       )
         fail(404, "Product not found");
-      const combinationKey = (color: string, size: string) =>
-        JSON.stringify([color.toLowerCase(), size.toLowerCase()]);
-      const excluded = new Set(v.excluded.map(([color, size]) => combinationKey(color, size)));
-      const inserts = colors.flatMap((color) =>
-        sizes
-          .filter((size) => !excluded.has(combinationKey(color, size)))
-          .map((size) => {
-            const id = uuid();
-            return env.DB.prepare(
-              `INSERT INTO variants(id,product_id,sku,size,color,price_kobo)
-           SELECT ?,?,?,?,?,? WHERE NOT EXISTS (
-             SELECT 1 FROM variants WHERE product_id=? AND lower(trim(size))=lower(?) AND lower(trim(color))=lower(?)
-           )`,
-            ).bind(
-              id,
-              v.productId,
-              "AC-" + id.toUpperCase(),
-              size,
-              color,
-              v.priceKobo,
-              v.productId,
-              size,
-              color,
-            );
-          }),
+      const excluded = new Set(
+        v.excluded.map(([color, size]) => variantCombinationKey(color, size)),
       );
-      if (!inserts.length) fail(400, "Select at least one combination");
+      const combinations = colors
+        .flatMap((color) =>
+          sizes.map((size) => ({ color, size, key: variantCombinationKey(color, size) })),
+        )
+        .filter(({ key }) => !excluded.has(key));
+      if (!combinations.length) fail(400, "Select at least one combination");
+      const legacy = await env.DB.prepare(
+        "SELECT color,size FROM variants WHERE product_id=? AND combination_key IS NULL",
+      )
+        .bind(v.productId)
+        .all<{ color: string; size: string }>();
+      const legacyKeys = new Set(
+        legacy.results.map(({ color, size }) => variantCombinationKey(color, size)),
+      );
+      const inserts = combinations
+        .filter(({ key }) => !legacyKeys.has(key))
+        .map(({ color, size, key }) => {
+          const id = uuid();
+          return env.DB.prepare(
+            "INSERT INTO variants(id,product_id,sku,size,color,price_kobo,combination_key) VALUES(?,?,?,?,?,?,?) ON CONFLICT(product_id,combination_key) DO NOTHING",
+          ).bind(id, v.productId, "AC-" + id.toUpperCase(), size, color, v.priceKobo, key);
+        });
       const results = await env.DB.batch([
         ...inserts,
         await audit(env, a, "variants.bulk.saved", v.productId),
@@ -1388,9 +1384,16 @@ async function routes(request: Request, env: CommerceEnv): Promise<Response> {
         if (!photos.some((photo) => photo.url === v.photoUrl))
           fail(400, "Choose a photograph saved on this product");
       }
-      const existing = await env.DB.prepare("SELECT product_id FROM variants WHERE id=?")
+      const existing = await env.DB.prepare(
+        "SELECT product_id,color,size,combination_key FROM variants WHERE id=?",
+      )
         .bind(id)
-        .first<{ product_id: string }>();
+        .first<{
+          product_id: string;
+          color: string;
+          size: string;
+          combination_key: string | null;
+        }>();
       if (existing && existing.product_id !== v.productId)
         fail(409, "Variant belongs to a different product");
       if (existing && v.openingStock) fail(400, "Use inventory adjustments for existing variants");
@@ -1399,9 +1402,22 @@ async function routes(request: Request, env: CommerceEnv): Promise<Response> {
         await env.DB.prepare("SELECT 1 FROM variants WHERE sku=? AND id<>?").bind(v.sku, id).first()
       )
         fail(409, "That SKU is already used by another option. Choose a different SKU.");
+      const key = variantCombinationKey(v.color, v.size);
+      const unchangedLegacy =
+        existing?.combination_key === null &&
+        variantCombinationKey(existing.color, existing.size) === key;
+      if (!unchangedLegacy) {
+        const legacy = await env.DB.prepare(
+          "SELECT color,size FROM variants WHERE product_id=? AND id<>? AND combination_key IS NULL",
+        )
+          .bind(v.productId, id)
+          .all<{ color: string; size: string }>();
+        if (legacy.results.some(({ color, size }) => variantCombinationKey(color, size) === key))
+          fail(409, "That colour and size combination already exists.");
+      }
       const statements = [
         env.DB.prepare(
-          "INSERT INTO variants(id,product_id,sku,size,color,price_kobo,low_stock,sale_price_kobo,stock,photo_url) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET sku=excluded.sku,size=excluded.size,color=excluded.color,price_kobo=excluded.price_kobo,low_stock=excluded.low_stock,sale_price_kobo=excluded.sale_price_kobo,photo_url=CASE WHEN ? THEN excluded.photo_url ELSE variants.photo_url END",
+          "INSERT INTO variants(id,product_id,sku,size,color,price_kobo,low_stock,sale_price_kobo,stock,photo_url,combination_key) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET combination_key=excluded.combination_key,sku=excluded.sku,size=excluded.size,color=excluded.color,price_kobo=excluded.price_kobo,low_stock=excluded.low_stock,sale_price_kobo=excluded.sale_price_kobo,photo_url=CASE WHEN ? THEN excluded.photo_url ELSE variants.photo_url END",
         ).bind(
           id,
           v.productId,
@@ -1413,6 +1429,7 @@ async function routes(request: Request, env: CommerceEnv): Promise<Response> {
           v.salePriceKobo ?? null,
           existing ? 0 : v.openingStock,
           v.photoUrl ?? null,
+          unchangedLegacy ? null : key,
           Number(v.photoUrl !== undefined),
         ),
         await audit(env, a, "variant.saved", id),
@@ -1423,7 +1440,16 @@ async function routes(request: Request, env: CommerceEnv): Promise<Response> {
             "INSERT INTO inventory_movements(variant_id,delta,reason,actor) VALUES(?,?,'opening stock',?)",
           ).bind(id, v.openingStock, a.userId),
         );
-      await env.DB.batch(statements);
+      try {
+        await env.DB.batch(statements);
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          error.message.includes("variants.product_id, variants.combination_key")
+        )
+          fail(409, "That colour and size combination already exists.");
+        throw error;
+      }
       return json({ id });
     }
     if (path === "/api/admin/inventory" && method === "POST") {
