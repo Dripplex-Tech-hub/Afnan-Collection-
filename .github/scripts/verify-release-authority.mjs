@@ -57,7 +57,8 @@ async function gh(path) {
     },
   });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(`GET ${path} -> HTTP ${res.status}: ${body.message ?? "no message"}`);
+  if (!res.ok)
+    throw new Error(`GET ${path} -> HTTP ${res.status}: ${body.message ?? "no message"}`);
   return body;
 }
 
@@ -69,7 +70,10 @@ const ADMIN_ACTION =
 try {
   assert.ok(environment, "environment name argument is required");
   assert.ok(repo && token, "GITHUB_REPOSITORY and GITHUB_TOKEN are required");
-  assert.ok(requiredReviewer && releaseStarter, "REQUIRED_REVIEWER and RELEASE_STARTER are required");
+  assert.ok(
+    requiredReviewer && releaseStarter,
+    "REQUIRED_REVIEWER and RELEASE_STARTER are required",
+  );
   assert.notEqual(
     requiredReviewer.toLowerCase(),
     releaseStarter.toLowerCase(),
@@ -104,7 +108,9 @@ try {
   out(`- Prevent self-review: ${reviewers?.prevent_self_review ?? "n/a"}`);
   need(reviewers?.prevent_self_review === true, `${environment} does not prevent self-review.`);
 
-  out(`- Admins can bypass protection: ${env.can_admins_bypass ?? "unknown"} (reported, not enforced)`);
+  out(
+    `- Admins can bypass protection: ${env.can_admins_bypass ?? "unknown"} (reported, not enforced)`,
+  );
 
   const policy = env.deployment_branch_policy;
   if (!policy) {
@@ -118,7 +124,10 @@ try {
     const list = await gh(`${envPath}/deployment-branch-policies?per_page=100`);
     const refs = (list.branch_policies ?? []).map((p) => `${p.type ?? "branch"}:${p.name}`);
     out(`- Deployment refs: ${refs.join(", ") || "**none**"}`);
-    need(refs.length === 1 && refs[0] === "branch:main", `${environment} must deploy from main only.`);
+    need(
+      refs.length === 1 && refs[0] === "branch:main",
+      `${environment} must deploy from main only.`,
+    );
   }
 
   if (event === "workflow_dispatch") {
@@ -138,7 +147,9 @@ try {
       `${actor} is a reviewer of ${environment}; the starter must be someone else.`,
     );
   } else {
-    out(`- Trigger: ${event} (no manual dispatch; the environment's required reviewer still applies)`);
+    out(
+      `- Trigger: ${event} (no manual dispatch; the environment's required reviewer still applies)`,
+    );
   }
 
   if (problems.length) {
