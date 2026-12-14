@@ -1,0 +1,115 @@
+// Release authority check for Afnan deployment and migration workflows.
+//
+// Replaces the former `github.actor == github.repository_owner` comparison, which became impossible
+// to satisfy when the repository moved to the Dripplex-Tech-hub organization (an organization can
+// never be the actor of a run). Instead of naming an account, authority is verified from GitHub's
+// own server-side controls at run time:
+//
+//   1. The named GitHub environment exists, requires at least one reviewer, and restricts which
+//      refs may deploy to it. The job that holds the Cloudflare token runs in that environment, so
+//      GitHub itself holds the job until a required reviewer approves it.
+//   2. For a manual dispatch, the actor holds the repository `admin` role (owner-level authority,
+//      whoever the owner account is).
+//
+// Fails closed: if any control is missing or cannot be read, the run stops before any secret is
+// exposed, and the summary names the exact administrator action required. Never edit this check to
+// pass without the equivalent server-side protection in place.
+//
+// Usage: node verify-release-authority.mjs <environment> [--report]
+//   --report  print what is configured, never fail (used by pull-request CI as evidence only)
+import assert from "node:assert/strict";
+import fs from "node:fs";
+
+const [environment, mode] = process.argv.slice(2);
+const report = mode === "--report";
+const { GITHUB_REPOSITORY: repo, GITHUB_TOKEN: token, GITHUB_ACTOR: actor } = process.env;
+const event = process.env.GITHUB_EVENT_NAME;
+const api = process.env.GITHUB_API_URL || "https://api.github.com";
+const lines = [`### Release authority: \`${environment}\``];
+const out = (s) => {
+  lines.push(s);
+  console.log(s);
+};
+const summary = () => {
+  if (process.env.GITHUB_STEP_SUMMARY)
+    fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+};
+
+async function gh(path) {
+  const res = await fetch(api + path, {
+    headers: {
+      authorization: `Bearer ${token}`,
+      accept: "application/vnd.github+json",
+      "x-github-api-version": "2022-11-28",
+    },
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok)
+    throw new Error(`GET ${path} -> HTTP ${res.status}: ${body.message ?? "no message"}`);
+  return body;
+}
+
+const ADMIN_ACTION =
+  `Administrator action: in Settings → Environments → ${environment}, enable "Required reviewers" with at ` +
+  `least one owner-level reviewer, and set "Deployment branches and tags" to "Selected branches" = main ` +
+  `(or "Protected branches only").`;
+
+try {
+  assert.ok(environment, "environment name argument is required");
+  assert.ok(repo && token, "GITHUB_REPOSITORY and GITHUB_TOKEN are required");
+
+  const env = await gh(`/repos/${repo}/environments/${encodeURIComponent(environment)}`);
+  assert.equal(env.name, environment, "environment name mismatch");
+  const rules = env.protection_rules ?? [];
+  const reviewers = rules.find((r) => r.type === "required_reviewers");
+  const named = (reviewers?.reviewers ?? []).map(
+    (r) => `${r.type}:${r.reviewer?.login ?? r.reviewer?.slug ?? r.reviewer?.name ?? "?"}`,
+  );
+  out(`- Required reviewers: ${named.length ? named.join(", ") : "**none**"}`);
+  out(
+    `- Prevent self-review: ${reviewers?.prevent_self_review ?? "n/a"}; admins can bypass: ${env.can_admins_bypass ?? "unknown"}`,
+  );
+  assert.ok(named.length > 0, `${environment} has no required reviewer. ${ADMIN_ACTION}`);
+
+  const policy = env.deployment_branch_policy;
+  assert.ok(policy, `${environment} allows deployment from any branch. ${ADMIN_ACTION}`);
+  if (policy.protected_branches) {
+    out("- Deployment refs: protected branches only");
+  } else {
+    assert.ok(
+      policy.custom_branch_policies,
+      `${environment} has an unrecognised branch policy. ${ADMIN_ACTION}`,
+    );
+    const list = await gh(
+      `/repos/${repo}/environments/${encodeURIComponent(environment)}/deployment-branch-policies?per_page=100`,
+    );
+    const refs = (list.branch_policies ?? []).map((p) => `${p.type ?? "branch"}:${p.name}`);
+    out(`- Deployment refs: ${refs.join(", ") || "**none**"}`);
+    assert.deepEqual(
+      refs,
+      ["branch:main"],
+      `${environment} must deploy from main only. ${ADMIN_ACTION}`,
+    );
+  }
+
+  if (event === "workflow_dispatch") {
+    const perm = await gh(`/repos/${repo}/collaborators/${encodeURIComponent(actor)}/permission`);
+    out(`- Dispatching actor: ${actor} (repository role: ${perm.role_name ?? perm.permission})`);
+    assert.equal(
+      perm.permission,
+      "admin",
+      `Only a repository administrator may dispatch this release (actor ${actor} is ${perm.permission}).`,
+    );
+  } else {
+    out(`- Trigger: ${event} (no manual dispatch; environment approval still applies)`);
+  }
+  out("- Result: **verified**");
+  summary();
+} catch (error) {
+  out(`- Result: **${report ? "not verified (report only)" : "REFUSED"}** — ${error.message}`);
+  summary();
+  if (!report) {
+    console.log(`::error::${error.message}`);
+    process.exit(1);
+  }
+}

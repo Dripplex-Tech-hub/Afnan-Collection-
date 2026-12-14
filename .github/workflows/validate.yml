@@ -5,6 +5,7 @@ on:
     branches: [main, feat/commerce-platform]
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: validation-${{ github.ref }}
   cancel-in-progress: true
@@ -22,6 +23,14 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile
+      # Evidence only (never fails): shows whether the release environments' server-side protection
+      # (required reviewer, main-only branch policy) is configured and readable before any release.
+      - name: Report release authority (acceptance and production)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node .github/scripts/verify-release-authority.mjs afnan-acceptance --report
+          node .github/scripts/verify-release-authority.mjs afnan-production --report
       - run: bun run typecheck
       - run: bun run lint
       - run: bun run test

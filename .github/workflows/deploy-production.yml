@@ -71,6 +71,7 @@ run-name: "PRODUCTION deploy ${{ inputs.commit || github.event.workflow_run.disp
 
 permissions:
   contents: read
+  actions: read
 
 defaults:
   run:
@@ -111,17 +112,19 @@ jobs:
     outputs:
       commit: ${{ steps.commit.outputs.sha }}
     steps:
-      - name: Restrict to repository owner
+      # Release authority (replaces the impossible organization-owner actor comparison): verifies the
+      # afnan-production environment's required reviewer and branch policy, and that a manual dispatcher
+      # holds the repository admin role. Script is read from this workflow's own ref, never the deployed commit.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          path: release-authority
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Verify release authority (afnan-production)
         env:
-          ACTOR: ${{ github.actor }}
-          OWNER: ${{ github.repository_owner }}
-        run: |
-          # Manual dispatch: repository owner only. Automatic runs are gated by the job condition
-          # (a successful run for a push to main of this repository).
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$ACTOR" != "$OWNER" ]; then
-            echo "::error::Only the repository owner may deploy to Afnan production (actor: $ACTOR)."
-            exit 1
-          fi
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node release-authority/.github/scripts/verify-release-authority.mjs afnan-production
 
       - name: Validate inputs
         env:
