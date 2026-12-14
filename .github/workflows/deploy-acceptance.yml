@@ -4,7 +4,7 @@ name: Deploy Afnan acceptance
 # acceptance Worker. Never triggered by push or pull_request.
 #
 # Security model:
-# - Only the repository owner may dispatch, only from `main` (checked in-workflow and by the
+# - Only the founder release account (Babaram007) may dispatch, only from `main` (checked in-workflow and by the
 #   `afnan-acceptance` environment's branch policy), and the deploy job waits for the
 #   environment's required reviewer.
 # - The commit must be a full SHA contained in a branch of THIS repository; commits that exist
@@ -99,15 +99,18 @@ jobs:
     outputs:
       commit: ${{ steps.commit.outputs.sha }}
     steps:
-      - name: Restrict to repository owner
+      - name: Restrict to the founder release account
         env:
           ACTOR: ${{ github.actor }}
-          OWNER: ${{ github.repository_owner }}
+          # The repository moved to the Dripplex-Tech-hub organization, so github.repository_owner is
+          # the organization and no person can match it. Owner decision 2026-12-14: the founder account
+          # Babaram007 starts releases; the protected environment's required reviewer approves them.
+          OWNER: Babaram007
         run: |
-          # Manual dispatch: repository owner only. Automatic runs are gated by the job condition
+          # Manual dispatch: founder release account only. Automatic runs are gated by the job condition
           # (a successful run for a push to main of this repository).
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$ACTOR" != "$OWNER" ]; then
-            echo "::error::Only the repository owner may deploy to Afnan acceptance (actor: $ACTOR)."
+            echo "::error::Only the founder release account may deploy to Afnan acceptance (actor: $ACTOR)."
             exit 1
           fi
 

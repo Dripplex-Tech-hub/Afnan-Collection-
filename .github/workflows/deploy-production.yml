@@ -4,13 +4,13 @@ name: Deploy Afnan production
 # `afnan-collection-production`, which has its own D1 and R2. Never triggered by push or PR.
 # Release gate (owner decision 2026-11-17): automatic runs after acceptance are skipped unless the
 # repository variable AFNAN_PRODUCTION_AUTO_DEPLOY is 'enabled'. Owner-approved releases are deployed
-# with a manual run (workflow_dispatch, repository owner only) naming the exact validated commit.
+# with a manual run (workflow_dispatch, founder release account only) naming the exact validated commit.
 # workers.dev is off. The only hostnames are the owner-approved custom domains (2026-11-16):
 # afnancollectionkn.com (primary storefront) and www.afnancollectionkn.com (redirects to it, in
 # worker.ts). The deploy step refuses any other route.
 #
 # Security model:
-# - Only the repository owner may dispatch, only from `main` (checked in-workflow and by the
+# - Only the founder release account (Babaram007) may dispatch, only from `main` (checked in-workflow and by the
 #   `afnan-production` environment's branch policy), and the deploy job waits for the
 #   environment's required reviewer.
 # - The commit must be a full SHA contained in a branch of THIS repository; commits that exist
@@ -111,15 +111,18 @@ jobs:
     outputs:
       commit: ${{ steps.commit.outputs.sha }}
     steps:
-      - name: Restrict to repository owner
+      - name: Restrict to the founder release account
         env:
           ACTOR: ${{ github.actor }}
-          OWNER: ${{ github.repository_owner }}
+          # The repository moved to the Dripplex-Tech-hub organization, so github.repository_owner is
+          # the organization and no person can match it. Owner decision 2026-12-14: the founder account
+          # Babaram007 starts releases; the protected environment's required reviewer approves them.
+          OWNER: Babaram007
         run: |
-          # Manual dispatch: repository owner only. Automatic runs are gated by the job condition
+          # Manual dispatch: founder release account only. Automatic runs are gated by the job condition
           # (a successful run for a push to main of this repository).
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$ACTOR" != "$OWNER" ]; then
-            echo "::error::Only the repository owner may deploy to Afnan production (actor: $ACTOR)."
+            echo "::error::Only the founder release account may deploy to Afnan production (actor: $ACTOR)."
             exit 1
           fi
 

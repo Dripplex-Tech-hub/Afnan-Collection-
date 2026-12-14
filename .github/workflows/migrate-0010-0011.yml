@@ -1,0 +1,148 @@
+name: Migrate Afnan variant photos and combinations 0010-0011
+# Owner-dispatched, isolated D1 migration for release #64. Never deploys code or changes live settings.
+# Both migrations are additive: 0010 adds the nullable variants.photo_url column; 0011 adds the nullable
+# variants.combination_key column and a unique index that every existing (NULL) row satisfies.
+# Order: acceptance first, then production. A D1 Time Travel bookmark is recorded before any change, and
+# stock, orders, payments and customer counts must be identical afterwards.
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Exact green main commit SHA (40 lowercase hexadecimal characters)"
+        required: true
+        type: string
+      target:
+        description: "Migrate acceptance FIRST, then production"
+        required: true
+        type: choice
+        options: [acceptance, production]
+      approval_reference:
+        description: "Founder-approved migration reference"
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ${{ inputs.target == 'production' && 'afnan-production-deploy' || 'afnan-acceptance-deploy' }}
+  cancel-in-progress: false
+jobs:
+  migrate:
+    # Owner decision 2026-12-14: the founder account Babaram007 starts releases (the repository is now
+    # organization-owned, so github.repository_owner can no longer match a person).
+    if: github.ref == 'refs/heads/main' && github.actor == 'Babaram007'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: ${{ inputs.target == 'production' && 'afnan-production' || 'afnan-acceptance' }}
+    env:
+      TARGET: ${{ inputs.target }}
+      COMMIT: ${{ inputs.commit }}
+      APPROVAL: ${{ inputs.approval_reference }}
+      ACCOUNT: b4e142fe9da84ef204eecda2efe4a730
+      PRODUCTION_DB: 73ddfc46-34ba-4733-841d-e4819af0b957
+      ACCEPTANCE_DB: 11950c2f-14bb-4a31-9add-356f155dea4e
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - name: Require exact green main CI
+        run: |
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          test -n "$APPROVAL"
+          test -n "$CLOUDFLARE_API_TOKEN"
+          gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/validate.yml/runs" -f head_sha="$COMMIT" -f event=push > "$RUNNER_TEMP/ci.json"
+          node - <<'JS'
+          const fs=require('fs'), assert=require('node:assert/strict');
+          const runs=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+'/ci.json','utf8')).workflow_runs||[];
+          assert(runs.some(r=>r.head_sha===process.env.COMMIT && r.head_branch==='main' && r.conclusion==='success' && r.event==='push'),'No exact green main push CI; cannot migrate');
+          JS
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+          fetch-depth: 0
+          sparse-checkout: migrations
+      - name: Confirm audited migration source
+        run: |
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          git fetch origin main --no-tags
+          git merge-base --is-ancestor "$COMMIT" origin/main
+          test "$(find migrations -maxdepth 1 -name '*.sql' | wc -l)" = 11
+          # Exact audited contents: additive columns and one index, nothing that rewrites rows.
+          test "$(grep -v '^--' migrations/0010_variant_photos.sql | grep -c .)" = 1
+          grep -qx 'ALTER TABLE variants ADD COLUMN photo_url TEXT;' migrations/0010_variant_photos.sql
+          test "$(grep -v '^--' migrations/0011_variant_combination_keys.sql | grep -c .)" = 2
+          grep -qx 'ALTER TABLE variants ADD COLUMN combination_key TEXT;' migrations/0011_variant_combination_keys.sql
+          grep -qx 'CREATE UNIQUE INDEX variants_product_combination_key_idx ON variants(product_id, combination_key);' migrations/0011_variant_combination_keys.sql
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Install pinned Wrangler outside application
+        run: |
+          mkdir -p "$RUNNER_TEMP/tool"
+          cd "$RUNNER_TEMP/tool"
+          npm install --no-save --ignore-scripts --no-audit --no-fund wrangler@4.160.0
+      - name: Verify D1 ledger, record recovery bookmark and apply only 0010-0011
+        run: |
+          if [ "$TARGET" = production ]; then
+            DB="$PRODUCTION_DB"; NAME=afnan-collection-production
+          else
+            DB="$ACCEPTANCE_DB"; NAME=afnan-collection-acceptance
+          fi
+          cat > wrangler-variants.jsonc <<EOF
+          {"name":"$NAME","account_id":"$ACCOUNT","d1_databases":[{"binding":"DB","database_id":"$DB","database_name":"$NAME","migrations_dir":"migrations"}]}
+          EOF
+          W="$RUNNER_TEMP/tool/node_modules/.bin/wrangler"
+          if [ "$TARGET" = production ]; then
+            # Acceptance must already contain 0011, verified directly from the separate database.
+            curl -fsS --max-time 15 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+              "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/d1/database/$ACCEPTANCE_DB/query" \
+              -H 'Content-Type: application/json' --data '{"sql":"SELECT name FROM d1_migrations ORDER BY id"}' > "$RUNNER_TEMP/acc.json"
+            node - <<'JS'
+          const fs=require('fs'),assert=require('node:assert/strict');
+          const r=JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+'/acc.json','utf8'));
+          assert.equal(r.success,true);
+          assert(r.result[0].results.some(x=>x.name==='0011_variant_combination_keys.sql'),'Acceptance migrations 0010-0011 must succeed first');
+          JS
+          fi
+          "$W" d1 time-travel info DB --config wrangler-variants.jsonc --json > "$RUNNER_TEMP/recovery.json"
+          "$W" d1 migrations list DB --remote --config wrangler-variants.jsonc > "$RUNNER_TEMP/pending.txt"
+          SQL="SELECT name FROM d1_migrations ORDER BY id; SELECT (SELECT count(*) FROM user) users,(SELECT count(*) FROM staff) staff,(SELECT count(*) FROM products) products,(SELECT count(*) FROM variants) variants,(SELECT coalesce(sum(stock),0) FROM variants) stock,(SELECT count(*) FROM orders) orders,(SELECT count(*) FROM order_items) items,(SELECT count(*) FROM payments) payments,(SELECT count(*) FROM inventory_movements) movements,(SELECT count(*) FROM bank_transfer_approvals) approvals,(SELECT count(*) FROM payment_receipts) receipts; PRAGMA quick_check; SELECT count(*) as violations FROM pragma_foreign_key_check;"
+          "$W" d1 execute DB --config wrangler-variants.jsonc --remote --json --command "$SQL" > "$RUNNER_TEMP/before.json"
+          node - <<'JS'
+          const fs=require('fs'),assert=require('node:assert/strict');
+          const read=x=>JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP+'/'+x+'.json','utf8'));
+          const r=read('before');assert(r.every(x=>x.success===true));
+          const base=['0001_commerce.sql','0002_admin_management.sql','0003_administrator_mfa.sql','0004_bank_transfer_reservation.sql','0005_payment_receipts.sql','0006_session_authentication_method.sql','0007_fulfilment_options.sql','0008_order_tracking_notifications.sql','0009_customer_accounts.sql'];
+          const names=r[0].results.map(x=>x.name);
+          const ok=[base,[...base,'0010_variant_photos.sql'],[...base,'0010_variant_photos.sql','0011_variant_combination_keys.sql']].some(x=>JSON.stringify(x)===JSON.stringify(names));
+          assert(ok,'Unexpected D1 migration ledger: '+JSON.stringify(names));
+          assert.equal(r[2].results[0].quick_check,'ok');assert.equal(r[3].results[0].violations,0);
+          const recovery=read('recovery');assert(recovery.bookmark,'Missing Time Travel bookmark');
+          fs.writeFileSync(process.env.RUNNER_TEMP+'/baseline.json',JSON.stringify({ledger:names,counts:r[1].results[0]}));
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,`Recovery bookmark before migration: \`${recovery.bookmark}\`\n\nBaseline: ${JSON.stringify(r[1].results[0])}\n`);
+          JS
+          if ! grep -q 'No migrations to apply' "$RUNNER_TEMP/pending.txt"; then
+            # Only 0010 and/or 0011 may be pending.
+            if grep -E '^│ *0[0-9]{3}_' "$RUNNER_TEMP/pending.txt" | grep -vE '0010_variant_photos\.sql|0011_variant_combination_keys\.sql' | grep -q .; then
+              cat "$RUNNER_TEMP/pending.txt"; echo '::error::Unexpected pending migration'; exit 1
+            fi
+            "$W" d1 migrations apply DB --remote --config wrangler-variants.jsonc
+          fi
+          "$W" d1 execute DB --config wrangler-variants.jsonc --remote --json \
+            --command "$SQL SELECT count(*) AS columns FROM pragma_table_info('variants') WHERE name IN ('photo_url','combination_key'); SELECT count(*) AS indexes FROM sqlite_master WHERE type='index' AND name='variants_product_combination_key_idx'; SELECT (SELECT count(*) FROM variants WHERE photo_url IS NOT NULL) photos,(SELECT count(*) FROM variants WHERE combination_key IS NOT NULL) keyed;" > "$RUNNER_TEMP/after.json"
+          node - <<'JS'
+          const fs=require('fs'),assert=require('node:assert/strict'),root=process.env.RUNNER_TEMP+'/';
+          const baseline=JSON.parse(fs.readFileSync(root+'baseline.json','utf8'));
+          const after=JSON.parse(fs.readFileSync(root+'after.json','utf8'));
+          assert(after.every(x=>x.success===true));
+          const base=baseline.ledger.filter(x=>!x.startsWith('0010_')&&!x.startsWith('0011_'));
+          assert.deepEqual(after[0].results.map(x=>x.name),[...base,'0010_variant_photos.sql','0011_variant_combination_keys.sql']);
+          assert.deepEqual(after[1].results[0],baseline.counts,'Existing commerce data changed');
+          assert.equal(after[2].results[0].quick_check,'ok');assert.equal(after[3].results[0].violations,0);
+          assert.equal(after[4].results[0].columns,2);assert.equal(after[5].results[0].indexes,1);
+          if(!baseline.ledger.includes('0010_variant_photos.sql')) assert.equal(after[6].results[0].photos,0);
+          if(!baseline.ledger.includes('0011_variant_combination_keys.sql')) assert.equal(after[6].results[0].keyed,0);
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,'Migrations 0010-0011 verified; stock, orders, payments and customer counts identical; no Worker or checkout settings changed.\n');
+          JS
+          rm -f wrangler-variants.jsonc "$RUNNER_TEMP"/before.json "$RUNNER_TEMP"/after.json "$RUNNER_TEMP"/acc.json
