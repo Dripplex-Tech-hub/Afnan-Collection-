@@ -1,3 +1,4 @@
+import { AdvertisingSlideshow } from "@/components/site/AdvertisingSlideshow";
 import { useEffect, useState } from "react";
 import { apiCall } from "@/lib/store";
 interface Store {
@@ -16,24 +17,41 @@ export function StoreContent({ name, fallback }: { name: string; fallback: strin
 export function StoreBanners() {
   const [banners, setBanners] = useState<Store["banners"]>([]);
   useEffect(() => {
-    apiCall<Store>("/store")
-      .then((s) => setBanners(s.banners))
-      .catch(() => {});
+    let active = true;
+    const refresh = () => {
+      apiCall<Store>("/store")
+        .then((s) => {
+          if (active) setBanners(s.banners);
+        })
+        .catch(() => {});
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, []);
-  return banners.length ? (
-    <section className="container-page grid gap-4 py-6 md:grid-cols-2" aria-label="Collections">
-      {banners.map((b) => (
-        <a key={b.id} href={b.href} className="rounded-2xl bg-secondary p-5 font-display text-xl">
-          {b.image_url && (
-            <img
-              src={b.image_url}
-              alt=""
-              className="mb-3 aspect-[3/1] w-full rounded-xl object-cover"
-            />
-          )}
-          {b.title}
-        </a>
-      ))}
-    </section>
-  ) : null;
+  return (
+    <div>
+      <AdvertisingSlideshow
+        slides={banners.flatMap((banner) =>
+          banner.image_url
+            ? [{ id: banner.id, url: banner.image_url, alt: banner.title, href: banner.href }]
+            : [],
+        )}
+      />
+      {banners
+        .filter((banner) => !banner.image_url)
+        .map((banner) => (
+          <a
+            key={banner.id}
+            href={banner.href}
+            className="mt-3 block rounded-2xl bg-secondary p-4 font-display"
+          >
+            {banner.title}
+          </a>
+        ))}
+    </div>
+  );
 }

@@ -91,6 +91,93 @@ try {
   const admin = await staff.signIn(db, "admin@example.com");
   await enrollStaff(staff, db, admin.userId);
   check((await staff.request("/admin/products")).status === 200, "Verified staff authorized");
+  const bulkOptions = {
+    productId,
+    colors: [" Black ", "black", "Cream"],
+    sizes: ["Newborn", "1 Year"],
+    excluded: [[" cream ", " 1 year "]],
+    priceKobo: 250000,
+  };
+  check(
+    (await guest.request("/admin/variants/bulk", "POST", bulkOptions)).status === 401,
+    "Anonymous bulk variants rejected",
+  );
+  const bulk = await staff.request("/admin/variants/bulk", "POST", bulkOptions);
+  check(
+    bulk.status === 200 && bulk.body.added === 3,
+    "Bulk variants trim, deduplicate and honour exclusions",
+  );
+  const retry = await staff.request("/admin/variants/bulk", "POST", bulkOptions);
+  check(
+    retry.status === 200 && retry.body.added === 0,
+    "Repeating bulk variant creation preserves rows",
+  );
+  check(
+    (await db
+      .prepare("SELECT count(*) AS n FROM variants WHERE product_id=? AND stock=0")
+      .bind(productId)
+      .first("n")) === 3,
+    "New combinations start with zero stock",
+  );
+  const legacyIds = [crypto.randomUUID(), crypto.randomUUID()];
+  await db.batch(
+    legacyIds.map((id, index) =>
+      db
+        .prepare(
+          "INSERT INTO variants(id,product_id,sku,size,color,price_kobo,stock) VALUES(?,?,?,?,?,?,?)",
+        )
+        .bind(id, productId, id, "Toddler", index ? " CAFe\u0301 " : "Café", 250000, index + 4),
+    ),
+  );
+  const legacyDuplicate = await staff.request("/admin/variants", "POST", {
+    productId,
+    sku: "fixture-duplicate",
+    color: "CAFÉ",
+    size: " toddler ",
+    priceKobo: 250000,
+  });
+  check(legacyDuplicate.status === 409, "Single entry refuses a Unicode match to legacy stock");
+  const legacyUpdate = await staff.request("/admin/variants", "POST", {
+    id: legacyIds[0],
+    productId,
+    sku: legacyIds[0],
+    color: "Café",
+    size: "Toddler",
+    priceKobo: 260000,
+  });
+  check(legacyUpdate.status === 200, "Legacy duplicate can still be edited without moving stock");
+  const unicodeBulk = {
+    productId,
+    colors: ["CAFÉ", "Ívory", "i\u0301vory", "Straße", "STRASSE"],
+    sizes: ["toddler"],
+    priceKobo: 250000,
+  };
+  const concurrent = await Promise.all([
+    staff.request("/admin/variants/bulk", "POST", unicodeBulk),
+    staff.request("/admin/variants/bulk", "POST", unicodeBulk),
+  ]);
+  check(
+    concurrent.every((result) => result.status === 200) &&
+      concurrent.reduce((sum, result) => sum + result.body.added, 0) === 2,
+    "Concurrent Unicode bulk creation adds each folded combination once and skips the legacy match",
+  );
+  const newDuplicate = await staff.request("/admin/variants", "POST", {
+    productId,
+    sku: "fixture-new-duplicate",
+    color: "ÍVORY",
+    size: "Toddler",
+    priceKobo: 250000,
+    openingStock: 1,
+  });
+  check(newDuplicate.status === 409, "Single entry refuses a Unicode match to a new variant");
+  const legacyStock = await db
+    .prepare("SELECT stock FROM variants WHERE id IN (?,?) ORDER BY stock")
+    .bind(...legacyIds)
+    .all();
+  check(
+    legacyStock.results.map(({ stock }) => stock).join(",") === "4,5",
+    "Both legacy stocks remain intact",
+  );
   const adjustment = await staff.request("/admin/inventory", "POST", {
     variantId,
     delta: -100,

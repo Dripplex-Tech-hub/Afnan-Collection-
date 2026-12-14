@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { uniqueVariantOptions, variantCombinationKey } from "@/lib/variant-options";
 import { apiCall } from "@/lib/store";
 import type { Product, ProductVariant, AgeGroup, CategorySlug } from "@/lib/catalog";
 import { AGE_GROUPS, formatNaira } from "@/lib/catalog";
@@ -13,14 +14,139 @@ type Managed = Omit<Product, "variants"> & {
   variants: Variant[];
 };
 const field = "min-h-11 w-full rounded-lg border border-input bg-background px-3 py-2";
+function BulkVariants({ productId, onSaved }: { productId: string; onSaved: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState("");
+  const [colors, setColors] = useState("");
+  const [sizes, setSizes] = useState("");
+  const [excluded, setExcluded] = useState<string[]>([]);
+  const options = (input: string) =>
+    uniqueVariantOptions(
+      input
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean),
+    );
+  const colorOptions = options(colors);
+  const sizeOptions = options(sizes);
+  const combinations =
+    colorOptions.length || sizeOptions.length
+      ? (colorOptions.length || 1) * (sizeOptions.length || 1)
+      : 0;
+  return (
+    <form
+      className="grid gap-3 rounded-xl border p-4 sm:grid-cols-2"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (busy) return;
+        setBusy(true);
+        const form = new FormData(event.currentTarget);
+        try {
+          const result = await apiCall<{ added: number }>("/admin/variants/bulk", {
+            method: "POST",
+            body: JSON.stringify({
+              productId,
+              colors: colorOptions,
+              sizes: sizeOptions,
+              excluded: excluded.map((key) => JSON.parse(key)),
+              priceKobo: nairaToKobo(String(form.get("price"))),
+            }),
+          });
+          setFeedback(
+            `Added ${result.added} options. Set stock in Inventory and edit individual prices as needed.`,
+          );
+          onSaved();
+        } catch (error) {
+          setFeedback((error as Error).message);
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <div>
+        <Label htmlFor="bulk-colors">Available colours (comma-separated)</Label>
+        <Input
+          id="bulk-colors"
+          value={colors}
+          maxLength={1000}
+          onChange={(event) => {
+            setColors(event.target.value);
+            setExcluded([]);
+          }}
+        />
+      </div>
+      <div>
+        <Label htmlFor="bulk-sizes">Available sizes (comma-separated)</Label>
+        <Input
+          id="bulk-sizes"
+          value={sizes}
+          maxLength={1000}
+          onChange={(event) => {
+            setSizes(event.target.value);
+            setExcluded([]);
+          }}
+        />
+      </div>
+      <div>
+        <Label htmlFor="bulk-price">Starting price (₦)</Label>
+        <Input id="bulk-price" name="price" inputMode="decimal" required />
+      </div>
+      {combinations > 30 ? (
+        <p role="status" className="sm:col-span-2">
+          Add up to 30 combinations at a time.
+        </p>
+      ) : null}
+      {combinations > 0 && combinations <= 30 ? (
+        <fieldset className="grid gap-2 sm:col-span-2 sm:grid-cols-2">
+          <legend>Combinations to add</legend>
+          {(colorOptions.length ? colorOptions : [""]).flatMap((color) =>
+            (sizeOptions.length ? sizeOptions : [""]).map((size) => {
+              const key = variantCombinationKey(color, size);
+              return (
+                <label key={key} className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={!excluded.includes(key)}
+                    onChange={(event) => {
+                      setExcluded((previous) =>
+                        event.target.checked
+                          ? previous.filter((item) => item !== key)
+                          : [...previous, key],
+                      );
+                    }}
+                  />
+                  {[color, size].filter(Boolean).join(" / ")}
+                </label>
+              );
+            }),
+          )}
+        </fieldset>
+      ) : null}
+      <Button
+        disabled={
+          busy || combinations === 0 || combinations > 30 || excluded.length === combinations
+        }
+      >
+        {busy ? "Adding…" : "Add combinations"}
+      </Button>
+      {feedback ? (
+        <p role="status" className="sm:col-span-2">
+          {feedback}
+        </p>
+      ) : null}
+    </form>
+  );
+}
 function VariantEditor({
   productId,
   variant,
+  photos,
   onSaved,
   onError,
 }: {
   productId: string;
   variant: Variant | null;
+  photos: Product["images"];
   onSaved: () => void;
   onError: (s: string) => void;
 }) {
@@ -48,6 +174,7 @@ function VariantEditor({
               ...(variant ? { id: variant.id } : {}),
               productId,
               sku: f.get("sku"),
+              photoUrl: f.get("photoUrl") || null,
               size: f.get("size"),
               color: f.get("color"),
               priceKobo: nairaToKobo(String(f.get("price"))),
@@ -106,6 +233,22 @@ function VariantEditor({
           />
         </div>
       ))}
+      <div>
+        <Label htmlFor="variant-photo">Variant photograph (optional)</Label>
+        <select
+          id="variant-photo"
+          name="photoUrl"
+          className={field}
+          defaultValue={variant?.photoUrl ?? ""}
+        >
+          <option value="">Use product gallery</option>
+          {photos.map((photo, index) => (
+            <option key={photo.url} value={photo.url}>
+              {photo.alt || `Photo ${index + 1}`}
+            </option>
+          ))}
+        </select>
+      </div>
       <Button disabled={busy}>{busy ? "Saving…" : "Save option"}</Button>
       {message && (
         <p
@@ -477,6 +620,7 @@ function ProductEditor({
       {id ? (
         <section className="space-y-4 border-t pt-5">
           <h3 className="text-base font-medium">Prices, sizes, colours and stock</h3>
+          <BulkVariants productId={id} onSaved={() => void reload()} />
           <ul className="space-y-3">
             {variants.map((v) => (
               <li
@@ -503,6 +647,7 @@ function ProductEditor({
             key={selectedVariant?.id ?? "new"}
             productId={id}
             variant={selectedVariant}
+            photos={images}
             onSaved={() => void reload()}
             onError={setError}
           />

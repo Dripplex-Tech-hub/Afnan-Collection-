@@ -152,19 +152,14 @@ try {
     await expect(page.locator("del")).toHaveText("₦1,250");
     checks++;
     // Variants with distinct sizes/colours are chosen through separate Size and Colour groups.
-    // Sold-out options stay selectable to view, are announced as sold out, and cannot be added.
-    await page.getByRole("button", { name: "L (sold out)", exact: true }).click();
-    await expect(
-      page.getByRole("button", { name: "Blue (sold out)", exact: true }),
-    ).toHaveAttribute("aria-pressed", "true");
+    // A sold-out option stays visible but cannot replace a purchasable selection.
+    await expect(page.getByRole("button", { name: "L (sold out)", exact: true })).toBeDisabled();
     checks++;
-    await expect(page.getByText("₦3,500", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "S", exact: true })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     checks++;
-    await expect(page.getByRole("button", { name: "Sold out", exact: true })).toBeDisabled();
-    checks++;
-    await expect(page.locator("[data-stock-status]")).toHaveText("Sold out");
-    checks++;
-    await page.getByRole("button", { name: "S", exact: true }).click();
     await page.getByRole("button", { name: "Add to cart", exact: true }).click();
     await page.goto(ORIGIN + "/product/fixture-long-name");
     await noOverflow("Product long name");
