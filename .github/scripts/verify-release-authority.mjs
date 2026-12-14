@@ -59,7 +59,12 @@ try {
   assert.ok(repo && token, "GITHUB_REPOSITORY and GITHUB_TOKEN are required");
 
   const env = await gh(`/repos/${repo}/environments/${encodeURIComponent(environment)}`);
-  assert.equal(env.name, environment, "environment name mismatch");
+  // GitHub environment names are case-insensitive (the stored name may differ in case).
+  assert.equal(
+    String(env.name).toLowerCase(),
+    environment.toLowerCase(),
+    `environment name mismatch (GitHub returned "${env.name}")`,
+  );
   const rules = env.protection_rules ?? [];
   const reviewers = rules.find((r) => r.type === "required_reviewers");
   const named = (reviewers?.reviewers ?? []).map(
