@@ -13,7 +13,8 @@
 //   3. Deployments are allowed from the main branch only.
 //   4. On a manual dispatch: the actor is RELEASE_STARTER, holds write access or higher, and is not one
 //      of the environment's reviewers.
-// Reported, not enforced: whether repository admins may bypass the environment's protection rules.
+//   5. Administrators cannot bypass the environment's protection rules (can_admins_bypass is false;
+//      true or unreadable refuses).
 //
 // Adapted from PR #66 (environment verification). Never edit this check to pass without the
 // equivalent server-side protection in place.
@@ -64,8 +65,8 @@ async function gh(path) {
 
 const ADMIN_ACTION =
   `Administrator action: in Settings → Environments → ${environment}, set "Required reviewers" to ` +
-  `${requiredReviewer}, tick "Prevent self-review", and set "Deployment branches and tags" to ` +
-  `"Selected branches" = main.`;
+  `${requiredReviewer}, tick "Prevent self-review", untick "Allow administrators to bypass configured ` +
+  `protection rules", and set "Deployment branches and tags" to "Selected branches" = main.`;
 
 try {
   assert.ok(environment, "environment name argument is required");
@@ -108,8 +109,10 @@ try {
   out(`- Prevent self-review: ${reviewers?.prevent_self_review ?? "n/a"}`);
   need(reviewers?.prevent_self_review === true, `${environment} does not prevent self-review.`);
 
-  out(
-    `- Admins can bypass protection: ${env.can_admins_bypass ?? "unknown"} (reported, not enforced)`,
+  out(`- Admins can bypass protection: ${env.can_admins_bypass ?? "unknown"}`);
+  need(
+    env.can_admins_bypass === false,
+    `${environment} lets administrators bypass its protection rules (or the setting is unreadable).`,
   );
 
   const policy = env.deployment_branch_policy;
