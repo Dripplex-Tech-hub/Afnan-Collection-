@@ -23,6 +23,8 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile
+      # Fast, hermetic negative tests of actual production release-authority script.
+      - run: node --test tests/release-authority-checks.mjs
       # Evidence only (never fails): shows whether afnan-production's server-side protection (Babaram007
       # as required reviewer, self-review prevented, main only) is saved and readable before any release.
       - name: Report release authority (afnan-production)
