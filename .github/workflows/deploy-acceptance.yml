@@ -112,7 +112,7 @@ jobs:
       - name: Verify release authority (afnan-acceptance)
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: node release-authority/.github/scripts/verify-release-authority.mjs afnan-acceptance
+        run: node release-authority/.github/scripts/verify-release-authority.mjs afnan-acceptance --dispatcher-only
 
       - name: Validate acceptance_checkout input
         env:

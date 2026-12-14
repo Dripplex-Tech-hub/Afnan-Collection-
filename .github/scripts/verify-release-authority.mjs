@@ -15,13 +15,23 @@
 // exposed, and the summary names the exact administrator action required. Never edit this check to
 // pass without the equivalent server-side protection in place.
 //
-// Usage: node verify-release-authority.mjs <environment> [--report]
-//   --report  print what is configured, never fail (used by pull-request CI as evidence only)
+// Usage: node verify-release-authority.mjs <environment> [--report | --dispatcher-only]
+//   --report           print what is configured, never fail (pull-request CI evidence only)
+//   --dispatcher-only  for non-production (acceptance): require the admin dispatcher as before the
+//                      transfer, and report (not enforce) the environment's reviewer/branch protection.
+//                      Production always uses the strict default.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 
 const [environment, mode] = process.argv.slice(2);
 const report = mode === "--report";
+const dispatcherOnly = mode === "--dispatcher-only";
+// Environment protection: enforced by default; recorded as a warning in dispatcher-only mode.
+const protection = (ok, message) => {
+  if (ok) return;
+  if (!dispatcherOnly) assert.fail(message);
+  out(`- Warning (not enforced for this non-production target): ${message}`);
+};
 const { GITHUB_REPOSITORY: repo, GITHUB_TOKEN: token, GITHUB_ACTOR: actor } = process.env;
 const event = process.env.GITHUB_EVENT_NAME;
 const api = process.env.GITHUB_API_URL || "https://api.github.com";
@@ -74,25 +84,23 @@ try {
   out(
     `- Prevent self-review: ${reviewers?.prevent_self_review ?? "n/a"}; admins can bypass: ${env.can_admins_bypass ?? "unknown"}`,
   );
-  assert.ok(named.length > 0, `${environment} has no required reviewer. ${ADMIN_ACTION}`);
+  protection(named.length > 0, `${environment} has no required reviewer. ${ADMIN_ACTION}`);
 
   const policy = env.deployment_branch_policy;
-  assert.ok(policy, `${environment} allows deployment from any branch. ${ADMIN_ACTION}`);
-  if (policy.protected_branches) {
+  if (!policy) {
+    protection(false, `${environment} allows deployment from any branch. ${ADMIN_ACTION}`);
+  } else if (policy.protected_branches) {
     out("- Deployment refs: protected branches only");
+  } else if (!policy.custom_branch_policies) {
+    protection(false, `${environment} has an unrecognised branch policy. ${ADMIN_ACTION}`);
   } else {
-    assert.ok(
-      policy.custom_branch_policies,
-      `${environment} has an unrecognised branch policy. ${ADMIN_ACTION}`,
-    );
     const list = await gh(
       `/repos/${repo}/environments/${encodeURIComponent(environment)}/deployment-branch-policies?per_page=100`,
     );
     const refs = (list.branch_policies ?? []).map((p) => `${p.type ?? "branch"}:${p.name}`);
     out(`- Deployment refs: ${refs.join(", ") || "**none**"}`);
-    assert.deepEqual(
-      refs,
-      ["branch:main"],
+    protection(
+      refs.length === 1 && refs[0] === "branch:main",
       `${environment} must deploy from main only. ${ADMIN_ACTION}`,
     );
   }

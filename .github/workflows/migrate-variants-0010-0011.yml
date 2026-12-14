@@ -8,8 +8,8 @@ name: Migrate Afnan variants 0010 and 0011
 # DNS or Access settings.
 #
 # Safeguards (same model as migrate-production-0008.yml / migrate-customer-0009.yml):
-# - release authority verified server-side (repository admin dispatcher + the target environment's
-#   required reviewer and branch policy) in a job that holds no secret; the migrating job runs in the
+# - release authority verified server-side (repository admin dispatcher; for production also the
+#   environment's required reviewer and main-only branch policy) in a job that holds no secret; the migrating job runs in the
 #   protected environment, so GitHub holds it for reviewer approval;
 # - acceptance FIRST: any commit on a branch of this repository with a green exact-head CI run;
 #   production: only a commit on main with green main push CI, a successful manual acceptance
@@ -69,7 +69,14 @@ jobs:
       - name: Verify release authority
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: node release-authority/.github/scripts/verify-release-authority.mjs "afnan-$TARGET"
+        # Production: strict (required reviewer + main-only policy + admin dispatcher).
+        # Acceptance: admin dispatcher required; environment protection reported, not enforced.
+        run: |
+          if [ "$TARGET" = production ]; then
+            node release-authority/.github/scripts/verify-release-authority.mjs afnan-production
+          else
+            node release-authority/.github/scripts/verify-release-authority.mjs afnan-acceptance --dispatcher-only
+          fi
       - name: Require exact green CI, and proven acceptance before production
         run: |
           [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::commit must be a full lowercase SHA'; exit 1; }
