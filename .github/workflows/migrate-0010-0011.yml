@@ -28,9 +28,15 @@ concurrency:
   cancel-in-progress: false
 jobs:
   migrate:
-    # Owner decision 2026-12-14: the founder account Babaram007 starts releases (the repository is now
-    # organization-owned, so github.repository_owner can no longer match a person).
-    if: github.ref == 'refs/heads/main' && github.actor == 'Babaram007'
+    # Owner decision 2026-12-14: production needs two separate people. Babaram977 starts the production
+    # migration and Babaram007 approves it as the afnan-production environment's required reviewer, with
+    # self-review prevented (verified in the first step). Acceptance stays with the founder account
+    # Babaram007 and needs no approval. The repository is organization-owned, so github.repository_owner
+    # can no longer match a person.
+    if: >-
+      github.ref == 'refs/heads/main' && (
+        (inputs.target == 'production' && github.actor == 'Babaram977') ||
+        (inputs.target == 'acceptance' && github.actor == 'Babaram007'))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: ${{ inputs.target == 'production' && 'afnan-production' || 'afnan-acceptance' }}
@@ -45,6 +51,20 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       WRANGLER_SEND_METRICS: 'false'
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: inputs.target == 'production'
+        with:
+          ref: ${{ github.sha }}
+          path: release-authority
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Verify release authority (afnan-production)
+        if: inputs.target == 'production'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_STARTER: Babaram977
+          REQUIRED_REVIEWER: Babaram007
+        run: node release-authority/.github/scripts/verify-release-authority.mjs afnan-production
       - name: Require exact green main CI
         run: |
           [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || exit 1
