@@ -8,8 +8,10 @@
 //   1. The named GitHub environment exists, requires at least one reviewer, and restricts which
 //      refs may deploy to it. The job that holds the Cloudflare token runs in that environment, so
 //      GitHub itself holds the job until a required reviewer approves it.
-//   2. For a manual dispatch, the actor holds the repository `admin` role (owner-level authority,
-//      whoever the owner account is).
+//   2. Production additionally requires "Prevent self-review" and no administrator bypass, so the
+//      person who starts a release can never be the one who approves it.
+//   3. Non-production (--dispatcher-only, acceptance): no approval is enforced, so a manual dispatch
+//      requires the repository `admin` role instead.
 //
 // Fails closed: if any control is missing or cannot be read, the run stops before any secret is
 // exposed, and the summary names the exact administrator action required. Never edit this check to
@@ -61,7 +63,8 @@ async function gh(path) {
 
 const ADMIN_ACTION =
   `Administrator action: in Settings → Environments → ${environment}, enable "Required reviewers" with at ` +
-  `least one owner-level reviewer, and set "Deployment branches and tags" to "Selected branches" = main ` +
+  `least one owner-level reviewer, tick "Prevent self-review", untick "Allow administrators to bypass ` +
+  `configured protection rules", and set "Deployment branches and tags" to "Selected branches" = main ` +
   `(or "Protected branches only").`;
 
 try {
@@ -85,6 +88,16 @@ try {
     `- Prevent self-review: ${reviewers?.prevent_self_review ?? "n/a"}; admins can bypass: ${env.can_admins_bypass ?? "unknown"}`,
   );
   protection(named.length > 0, `${environment} has no required reviewer. ${ADMIN_ACTION}`);
+  // Independent approval: the person who starts a release must not approve it, and administrators
+  // must not be able to skip the approval.
+  protection(
+    reviewers?.prevent_self_review === true,
+    `${environment} allows self-review (the dispatcher could approve their own release). ${ADMIN_ACTION}`,
+  );
+  protection(
+    env.can_admins_bypass === false,
+    `${environment} lets administrators bypass the required reviewer. ${ADMIN_ACTION}`,
+  );
 
   const policy = env.deployment_branch_policy;
   if (!policy) {
@@ -108,11 +121,24 @@ try {
   if (event === "workflow_dispatch") {
     const perm = await gh(`/repos/${repo}/collaborators/${encodeURIComponent(actor)}/permission`);
     out(`- Dispatching actor: ${actor} (repository role: ${perm.role_name ?? perm.permission})`);
-    assert.equal(
-      perm.permission,
-      "admin",
-      `Only a repository administrator may dispatch this release (actor ${actor} is ${perm.permission}).`,
-    );
+    if (dispatcherOnly) {
+      // Non-production: no independent approval is enforced, so only an administrator may start it.
+      assert.equal(
+        perm.permission,
+        "admin",
+        `Only a repository administrator may dispatch this release (actor ${actor} is ${perm.permission}).`,
+      );
+    } else {
+      // Production: the independent control is the environment's required reviewer with self-review
+      // prevented (verified above), so the dispatcher needs only write access and cannot approve.
+      assert.ok(
+        ["admin", "maintain", "write"].includes(perm.permission),
+        `Dispatcher ${actor} lacks write access (${perm.permission}).`,
+      );
+      out(
+        "- Approval: a required reviewer other than the dispatcher must approve (self-review prevented)",
+      );
+    }
   } else {
     out(`- Trigger: ${event} (no manual dispatch; environment approval still applies)`);
   }
