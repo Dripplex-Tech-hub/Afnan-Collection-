@@ -98,17 +98,10 @@ function Home() {
               </Button>
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-3" aria-hidden>
-            {AGE_GROUPS.map((a) => (
-              <div key={a.slug} className={`${a.tone} aspect-square rounded-3xl p-4`}>
-                <span className="font-display text-lg">{a.label}</span>
-              </div>
-            ))}
-          </div>
+          <StoreBanners />
         </div>
       </section>
 
-      <StoreBanners />
       <section className="container-page py-12" aria-labelledby="age-h">
         <h2 id="age-h" className="text-2xl font-semibold md:text-3xl">
           Shop by age

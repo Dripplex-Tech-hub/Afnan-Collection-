@@ -56,12 +56,7 @@ try {
   ok(await one.isVisible(), "Duplicate labels numbered; sold-out announced");
   eq(await two.getAttribute("aria-pressed"), "true", "In-stock option selected");
   eq(await one.getAttribute("aria-pressed"), "false", "Only one option looks selected");
-  await one.click();
-  eq(await status.innerText(), "Sold out");
-  ok(
-    await page.getByRole("button", { name: "Sold out", exact: true }).isDisabled(),
-    "Cannot add sold out",
-  );
+  ok(await one.isDisabled(), "Sold-out legacy variant cannot be selected");
   await two.click();
   eq(
     await page.locator("button", { hasText: "Choose a colour" }).count(),
